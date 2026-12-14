@@ -109,6 +109,11 @@ if(UNIX)
                 COMMAND ${BASH_PROGRAM}
                     ${CMAKE_CURRENT_SOURCE_DIR}/honeywell-decoder-sanity-test.sh
                     $<TARGET_FILE:rtl_433>)
+            add_test(
+                NAME honeywell_burst_iq
+                COMMAND ${PYTHON3_PROGRAM}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/honeywell-burst-iq-test.py
+                    $<TARGET_FILE:rtl_433>)
         else()
             message(STATUS "Skipping http_server_rtltcp test (need python3)")
         endif()

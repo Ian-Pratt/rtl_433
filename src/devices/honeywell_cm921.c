@@ -10,6 +10,9 @@
 */
 
 #include "decoder.h"
+#include "honeywell_cm921.h"
+
+#include <math.h>
 
 /** @fn int honeywell_cm921_decode(r_device *decoder, bitbuffer_t *bitbuffer)
 Honeywell CM921 Thermostat (subset of Evohome).
@@ -108,7 +111,7 @@ static int parse_msg(bitbuffer_t *bmsg, int row, message_t *msg)
 
     // RAMSES-II packets are at most 64 bytes. More importantly, reject a
     // partial final byte before using the payload length as a copy bound.
-    if (bmsg->bits_per_row[row] % 8 != 0 || num_bytes < 9 || num_bytes > 64) {
+    if (bmsg->bits_per_row[row] % 8 != 0 || num_bytes < 9 || num_bytes > HONEYWELL_MAX_PACKET_BYTES) {
         return DECODE_ABORT_LENGTH;
     }
 
@@ -176,6 +179,34 @@ static int parse_msg(bitbuffer_t *bmsg, int row, message_t *msg)
     }
 
     return ipos;
+}
+
+static int honeywell_duplicate(honeywell_decode_state_t *state, uint8_t const *bytes,
+        unsigned length, uint64_t position)
+{
+    if (!state) {
+        return 0;
+    }
+
+    // Compare complete frames near the same position in the IQ stream.
+    // Including header, sequence and checksum preserves separate transmissions.
+    for (unsigned i = 0; i < HONEYWELL_RECENT_PACKETS; ++i) {
+        honeywell_packet_t const *previous = &state->recent[i];
+        uint64_t distance = position > previous->position ?
+                position - previous->position : previous->position - position;
+        if (previous->length == length && distance <= state->duplicate_distance &&
+                !memcmp(previous->bytes, bytes, length)) {
+            state->duplicates++;
+            return 1;
+        }
+    }
+
+    honeywell_packet_t *entry = &state->recent[state->next];
+    entry->position = position;
+    entry->length = length;
+    memcpy(entry->bytes, bytes, length);
+    state->next = (state->next + 1) % HONEYWELL_RECENT_PACKETS;
+    return 0;
 }
 
 static int honeywell_cm921_decode(r_device *decoder, bitbuffer_t *bitbuffer)
@@ -293,6 +324,17 @@ static int honeywell_cm921_decode(r_device *decoder, bitbuffer_t *bitbuffer)
                 decoder->decode_checksum_fails++;
             }
             last_error = pr;
+            continue;
+        }
+
+        // The UART stream contributes ten radio bits for each decoded byte.
+        unsigned bit_offset = start + first_byte / 8 * 10;
+        uint64_t position = bitbuffer->sample_offset +
+                (uint64_t)lroundf(bit_offset * bitbuffer->samples_per_bit);
+        if (bitbuffer->samples_per_bit > 0 && honeywell_duplicate(decoder->decode_ctx,
+                    packet.bb[row], packet.bits_per_row[row] / 8, position)) {
+            // This is a valid reception, even though it was already reported.
+            event_count++;
             continue;
         }
     /* clang-format off */
@@ -660,7 +702,7 @@ static char const *const output_fields[] = {
 };
 
 r_device const honeywell_cm921 = {
-        .name        = "Honeywell CM921 Wireless Programmable Room Thermostat",
+        .name        = HONEYWELL_CM921_NAME,
         .modulation  = FSK_PULSE_PCM,
         .short_width = 26,
         .long_width  = 26,

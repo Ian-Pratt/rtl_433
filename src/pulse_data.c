@@ -27,10 +27,13 @@ void pulse_data_clear(pulse_data_t *data)
 void pulse_data_shift(pulse_data_t *data)
 {
     int offs = PD_MAX_PULSES / 2; // shift out half the data
+    // Offset is in samples. Advance it by the duration of the dropped pulses.
+    for (int i = 0; i < offs; ++i) {
+        data->offset += (uint64_t)data->pulse[i] + data->gap[i];
+    }
     memmove(data->pulse, &data->pulse[offs], (PD_MAX_PULSES - offs) * sizeof(*data->pulse));
     memmove(data->gap, &data->gap[offs], (PD_MAX_PULSES - offs) * sizeof(*data->gap));
     data->num_pulses -= offs;
-    data->offset += offs;
 }
 
 void pulse_data_print(pulse_data_t const *data)

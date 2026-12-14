@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SOFT_FSK_MAX_BYTES 256
+#define SOFT_FSK_MAX_BYTES 400
 #define SOFT_FSK_STREAM_OVERLAP_SAMPLES 65536
 #define SOFT_FSK_MAX_DEVICES 4
 
@@ -70,11 +70,14 @@ int soft_fsk_scan_cu8_multi(uint8_t const *iq, size_t sample_count, unsigned sam
 
 /** As soft_fsk_scan_cu8_multi(), with bounded fractional clock recovery using
     asynchronous start/stop framing. frame_offset is the first start bit and
-    frame_bits includes the zero start and one stop bit. */
+    frame_bits includes the zero start and one stop bit. Candidates can use
+    available samples between min_output_bits and output_bits. If supplied,
+    long_fit holds a second framing fit for each candidate whose timing differs
+    when measured over more bytes. Its bit_count is zero otherwise. */
 int soft_fsk_scan_cu8_multi_framed(uint8_t const *iq, size_t sample_count,
         unsigned sample_rate, float tone0_hz, float tone1_hz, unsigned symbol_samples,
         uint8_t const *preamble, unsigned preamble_bits, unsigned output_bits,
-        unsigned frame_offset, unsigned frame_bits,
-        soft_fsk_result_t *results, unsigned max_results);
+        unsigned min_output_bits, unsigned frame_offset, unsigned frame_bits,
+        soft_fsk_result_t *results, soft_fsk_result_t *long_fit, unsigned max_results);
 
 #endif /* INCLUDE_SOFT_FSK_H_ */

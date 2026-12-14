@@ -43,7 +43,7 @@
 #define HONEYWELL_SOFT_TONE1_HZ 868338000.0f
 #define HONEYWELL_SOFT_SCORE_MIN 0.70f
 #define HONEYWELL_SOFT_MAX_CANDIDATES 8
-#define HONEYWELL_SOFT_OUTPUT_BITS 1536
+#define HONEYWELL_SOFT_MIN_BITS 1536
 
 static r_device *find_device(struct dm_state *demod, char const *name)
 {
@@ -282,12 +282,13 @@ static int run_fineoffset_soft(r_cfg_t *cfg, r_device *wh55_device,
 }
 
 static int run_honeywell_soft(r_cfg_t *cfg, r_device *device, uint8_t const *iq,
-        size_t sample_count, int normal_decoded)
+        size_t sample_count)
 {
     static uint8_t const preamble[] = {0x55, 0xff, 0x00, 0x40};
     struct dm_state *demod = cfg->demod;
-    soft_fsk_stream_t *stream = &demod->honeywell_soft;
+    honeywell_soft_stream_t *stream = &demod->honeywell_soft;
     soft_fsk_result_t results[HONEYWELL_SOFT_MAX_CANDIDATES];
+    soft_fsk_result_t long_fit[HONEYWELL_SOFT_MAX_CANDIDATES];
     size_t old_overlap = stream->overlap_samples;
     size_t combined_samples = old_overlap + sample_count;
     uint8_t *combined;
@@ -296,8 +297,8 @@ static int run_honeywell_soft(r_cfg_t *cfg, r_device *device, uint8_t const *iq,
     unsigned symbol_samples;
     int events = 0;
 
-    if (!cfg->honeywell_soft || !device || demod->sample_size != 2 || !sample_count ||
-            demod->samp_rate < 800000 || demod->samp_rate > 1200000) {
+    if (!cfg->honeywell_soft || !device || !device->decode_ctx || demod->sample_size != 2 ||
+            !sample_count || demod->samp_rate < 800000 || demod->samp_rate > 1200000) {
         return 0;
     }
 
@@ -317,11 +318,12 @@ static int run_honeywell_soft(r_cfg_t *cfg, r_device *device, uint8_t const *iq,
     stream->stats.scan_calls++;
     int found = soft_fsk_scan_cu8_multi_framed(combined, combined_samples, demod->samp_rate,
             tone0, tone1, symbol_samples, preamble, 26, HONEYWELL_SOFT_OUTPUT_BITS,
-            26, 10,
-            results, HONEYWELL_SOFT_MAX_CANDIDATES);
+            HONEYWELL_SOFT_MIN_BITS, 26, 10,
+            results, long_fit, HONEYWELL_SOFT_MAX_CANDIDATES);
 
-    size_t keep = combined_samples < SOFT_FSK_STREAM_OVERLAP_SAMPLES ?
-            combined_samples : SOFT_FSK_STREAM_OVERLAP_SAMPLES;
+    // Include the full Manchester/UART burst and a margin for clock fitting.
+    size_t overlap = (size_t)HONEYWELL_SOFT_OUTPUT_BITS * (symbol_samples + 1);
+    size_t keep = combined_samples < overlap ? combined_samples : overlap;
     memcpy(stream->overlap, combined + (combined_samples - keep) * 2, keep * 2);
     stream->overlap_samples = keep;
 
@@ -334,66 +336,68 @@ static int run_honeywell_soft(r_cfg_t *cfg, r_device *device, uint8_t const *iq,
     pulse_data_t saved_fsk = demod->fsk_pulse_data;
     unsigned saved_start_ago = demod->pulse_data.start_ago;
     uint64_t combined_pos = demod->input_pos - old_overlap;
+    honeywell_decode_state_t *state = device->decode_ctx;
     for (int candidate = 0; candidate < found; ++candidate) {
-        soft_fsk_result_t *result = &results[candidate];
+        soft_fsk_result_t const *result = &results[candidate];
         if (result->score < HONEYWELL_SOFT_SCORE_MIN) {
             stream->stats.below_score++;
             continue;
         }
-        if (normal_decoded) {
-            stream->stats.normal_suppressed++;
-            continue;
-        }
-
-        size_t packet_samples = (size_t)lroundf(result->bit_count * result->symbol_period);
-        if (result->start + packet_samples > combined_samples) {
-            stream->stats.incomplete++;
-            continue;
-        }
-        uint64_t packet_pos = combined_pos + result->start;
-        if (stream->last_packet_start_plus_one &&
-                packet_pos <= stream->last_packet_start_plus_one - 1 + symbol_samples) {
-            stream->stats.duplicate_suppressed++;
-            continue;
-        }
-
-        bitbuffer_t bits = {0};
-        for (unsigned bit = 0; bit < result->bit_count; ++bit) {
-            bitbuffer_add_bit(&bits, result->bytes[bit / 8] >> (7 - bit % 8) & 1);
-        }
-
-        size_t packet_end = result->start + packet_samples;
-        float signal_power = cu8_mean_power(combined, result->start, packet_end);
-        float noise_power = cu8_noise_floor(combined, combined_samples, result->start, packet_end);
-        memset(&demod->fsk_pulse_data, 0, sizeof(demod->fsk_pulse_data));
-        demod->fsk_pulse_data.fsk_f1_est = 1;
-        demod->fsk_pulse_data.fsk_f2_est = 1;
-        demod->fsk_pulse_data.freq1_hz = HONEYWELL_SOFT_TONE0_HZ;
-        demod->fsk_pulse_data.freq2_hz = HONEYWELL_SOFT_TONE1_HZ;
-        demod->fsk_pulse_data.centerfreq_hz = demod->center_frequency;
-        demod->fsk_pulse_data.rssi_db = 10.0f * log10f(signal_power) - 42.1442f;
-        demod->fsk_pulse_data.noise_db = 10.0f * log10f(noise_power) - 42.1442f;
-        demod->fsk_pulse_data.snr_db = 10.0f * log10f(signal_power / noise_power);
-        demod->pulse_data.start_ago = packet_pos < demod->input_pos + sample_count ?
-                demod->input_pos + sample_count - packet_pos : 0;
-
-        stream->stats.decode_attempts++;
-        int ret = device->decode_fn(device, &bits);
-        device->decode_events += 1;
-        if (ret > 0) {
-            stream->last_packet_start_plus_one = packet_pos + 1;
-            device->decode_ok += 1;
-            device->decode_messages += ret;
-            stream->stats.decode_ok += ret;
-            events += ret;
-        }
-        else if (ret >= DECODE_FAIL_SANITY) {
-            device->decode_fails[-ret] += 1;
-            if (ret == DECODE_FAIL_MIC) {
-                stream->stats.fail_mic++;
+        // Both clocks share a preamble; the decoder deduplicates each frame.
+        soft_fsk_result_t const *fits[] = {result, &long_fit[candidate]};
+        for (unsigned i = 0; i < sizeof(fits) / sizeof(*fits); ++i) {
+            result = fits[i];
+            if (!result->bit_count) {
+                continue;
             }
-            else {
-                stream->stats.fail_other++;
+            size_t packet_samples = (size_t)lroundf(result->bit_count * result->symbol_period);
+            if (result->start + packet_samples > combined_samples) {
+                stream->stats.incomplete++;
+                continue;
+            }
+            uint64_t packet_pos = combined_pos + result->start;
+            bitbuffer_t bits = {
+                    .sample_offset = packet_pos,
+                    .samples_per_bit = result->symbol_period,
+            };
+            for (unsigned bit = 0; bit < result->bit_count; ++bit) {
+                bitbuffer_add_bit(&bits, result->bytes[bit / 8] >> (7 - bit % 8) & 1);
+            }
+
+            size_t packet_end = result->start + packet_samples;
+            float signal_power = cu8_mean_power(combined, result->start, packet_end);
+            float noise_power = cu8_noise_floor(combined, combined_samples, result->start, packet_end);
+            memset(&demod->fsk_pulse_data, 0, sizeof(demod->fsk_pulse_data));
+            demod->fsk_pulse_data.fsk_f1_est = 1;
+            demod->fsk_pulse_data.fsk_f2_est = 1;
+            demod->fsk_pulse_data.freq1_hz = HONEYWELL_SOFT_TONE0_HZ;
+            demod->fsk_pulse_data.freq2_hz = HONEYWELL_SOFT_TONE1_HZ;
+            demod->fsk_pulse_data.centerfreq_hz = demod->center_frequency;
+            demod->fsk_pulse_data.rssi_db = 10.0f * log10f(signal_power) - 42.1442f;
+            demod->fsk_pulse_data.noise_db = 10.0f * log10f(noise_power) - 42.1442f;
+            demod->fsk_pulse_data.snr_db = 10.0f * log10f(signal_power / noise_power);
+            demod->pulse_data.start_ago = packet_pos < demod->input_pos + sample_count ?
+                    demod->input_pos + sample_count - packet_pos : 0;
+
+            unsigned duplicates_before = state->duplicates;
+            stream->stats.decode_attempts++;
+            int ret = device->decode_fn(device, &bits);
+            device->decode_events += 1;
+            if (ret > 0) {
+                unsigned unique = (unsigned)ret - (state->duplicates - duplicates_before);
+                device->decode_ok += 1;
+                device->decode_messages += ret;
+                stream->stats.decode_ok += unique;
+                events += unique;
+            }
+            else if (ret >= DECODE_FAIL_SANITY) {
+                device->decode_fails[-ret] += 1;
+                if (ret == DECODE_FAIL_MIC) {
+                    stream->stats.fail_mic++;
+                }
+                else {
+                    stream->stats.fail_other++;
+                }
             }
         }
     }
@@ -463,6 +467,10 @@ void reset_sdr_flow(r_cfg_t *cfg)
     demod->noise_level    = 0.0f;
     memset(&demod->fineoffset_soft, 0, sizeof(demod->fineoffset_soft));
     memset(&demod->honeywell_soft, 0, sizeof(demod->honeywell_soft));
+    r_device *honeywell = find_device(demod, HONEYWELL_CM921_NAME);
+    if (honeywell && honeywell->decode_ctx) {
+        memset(honeywell->decode_ctx, 0, sizeof(honeywell_decode_state_t));
+    }
 
     baseband_low_pass_filter_reset(&demod->lowpass_filter_state);
     baseband_demod_FM_reset(&demod->demod_FM_state);
@@ -496,13 +504,24 @@ int push_sdr_flow(r_cfg_t *cfg, unsigned char *iq_buf, uint32_t len)
             "Ambient Weather WH31E Thermo-Hygrometer Sensor, EcoWitt WH40/WN20 rain gauge, WS68 weather station") : NULL;
     r_device *wh51_device = cfg->fineoffset_soft ? find_device(demod,
             "Fine Offset Electronics/Ecowitt WH51, WN31, SwitchDoc Labs SM23 Soil Moisture Sensor") : NULL;
-    r_device *honeywell_device = cfg->honeywell_soft ? find_device(demod,
-            "Honeywell CM921 Wireless Programmable Room Thermostat") : NULL;
+    r_device *honeywell_device = cfg->honeywell_soft ? find_device(demod, HONEYWELL_CM921_NAME) : NULL;
+    if (honeywell_device && !honeywell_device->decode_ctx) {
+        honeywell_device->decode_ctx = calloc(1, sizeof(honeywell_decode_state_t));
+        if (!honeywell_device->decode_ctx) {
+            WARN_MALLOC("push_sdr_flow()");
+        }
+    }
+    honeywell_decode_state_t *honeywell = honeywell_device ? honeywell_device->decode_ctx : NULL;
+    unsigned honeywell_duplicates_before = 0;
+    if (honeywell) {
+        // A single on-air message is longer than this tolerance.
+        honeywell->duplicate_distance = demod->samp_rate / 500;
+        honeywell_duplicates_before = honeywell->duplicates;
+    }
     unsigned wh55_decode_ok_before = wh55_device ? wh55_device->decode_ok : 0;
     unsigned wn34_decode_ok_before = wn34_device ? wn34_device->decode_ok : 0;
     unsigned wh31_decode_ok_before = wh31_device ? wh31_device->decode_ok : 0;
     unsigned wh51_decode_ok_before = wh51_device ? wh51_device->decode_ok : 0;
-    unsigned honeywell_decode_ok_before = honeywell_device ? honeywell_device->decode_ok : 0;
     if (n_samples * demod->sample_size != len) {
         print_log(LOG_WARNING, __func__, "Sample buffer length not aligned to sample size!");
     }
@@ -894,9 +913,12 @@ int push_sdr_flow(r_cfg_t *cfg, unsigned char *iq_buf, uint32_t len)
                 wh31_device && wh31_device->decode_ok > wh31_decode_ok_before,
                 wh51_device && wh51_device->decode_ok > wh51_decode_ok_before);
     }
-    if (len && honeywell_device) {
-        d_events += run_honeywell_soft(cfg, honeywell_device, iq_buf, n_samples,
-                honeywell_device->decode_ok > honeywell_decode_ok_before);
+    if (honeywell) {
+        if (len) {
+            d_events += run_honeywell_soft(cfg, honeywell_device, iq_buf, n_samples);
+        }
+        demod->honeywell_soft.stats.duplicate_suppressed +=
+                honeywell->duplicates - honeywell_duplicates_before;
     }
 
     demod->input_pos += n_samples;

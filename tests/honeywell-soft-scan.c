@@ -58,7 +58,7 @@ int main(int argc, char **argv)
 
     int found = soft_fsk_scan_cu8_multi_framed(iq, sample_count, 1000000,
             strtof(argv[2], NULL), strtof(argv[3], NULL), symbol_samples,
-            preamble, 26, output_bits, 26, 10, results,
+            preamble, 26, output_bits, output_bits, 26, 10, results, NULL,
             sizeof(results) / sizeof(results[0]));
     free(iq);
     if (found <= 0) {

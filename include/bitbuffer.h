@@ -37,6 +37,8 @@ typedef struct bitbuffer {
     uint16_t bits_per_row[BITBUF_ROWS];     ///< Number of active bits per row
     uint16_t syncs_before_row[BITBUF_ROWS]; ///< Number of sync pulses before row
     bitarray_t bb;                          ///< The actual bits buffer
+    uint64_t sample_offset;                 ///< Stream position of the first PCM bit.
+    float samples_per_bit;                  ///< PCM timing, or zero if unavailable.
 } bitbuffer_t;
 
 /// Clear the content of the bitbuffer.

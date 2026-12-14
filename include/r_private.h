@@ -16,6 +16,7 @@
 #include "rtl_433.h"
 #include "compat_time.h"
 #include "soft_fsk.h"
+#include "honeywell_cm921.h"
 
 struct dm_state {
     float auto_level;
@@ -74,7 +75,7 @@ struct dm_state {
 
     /* Optional protocol-specific weak-signal scanner state. */
     soft_fsk_stream_t fineoffset_soft;
-    soft_fsk_stream_t honeywell_soft;
+    honeywell_soft_stream_t honeywell_soft;
 
     /* global stats */
     time_t running_since;          ///< program start time statistic

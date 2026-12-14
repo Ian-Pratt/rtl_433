@@ -213,7 +213,10 @@ int pulse_slicer_pcm(pulse_data_t const *pulses, r_device *device)
         }
     }
 
+    uint64_t sample_offset = pulses->offset;
+    uint64_t segment_offset = sample_offset;
     for (unsigned n = 0; n < pulses->num_pulses; ++n) {
+        sample_offset += (uint64_t)pulses->pulse[n] + pulses->gap[n];
         // Determine number of high bit periods for NRZ coding, where bits may not be separated
         int highs = (pulses->pulse[n]) * f_short + 0.5f;
         // Determine number of low bit periods in current gap length (rounded)
@@ -241,6 +244,7 @@ int pulse_slicer_pcm(pulse_data_t const *pulses, r_device *device)
                         pulses->pulse[n] + pulses->gap[n]);
             }
             bitbuffer_clear(&bits);
+            segment_offset = sample_offset;
         }
 
         // Check for new packet in multipacket
@@ -252,7 +256,10 @@ int pulse_slicer_pcm(pulse_data_t const *pulses, r_device *device)
                     || (pulses->gap[n] > s_reset))      // Long silence (OOK)
                 && (bits.bits_per_row[0] > 0 || bits.num_rows > 1)) { // Only if data has been accumulated
 
+            bits.sample_offset = segment_offset;
+            bits.samples_per_bit = 1.0f / f_long;
             events += account_event(device, &bits, __func__);
+            segment_offset = sample_offset;
         }
     } // for
     return events;
