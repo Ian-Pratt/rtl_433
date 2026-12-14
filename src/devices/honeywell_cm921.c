@@ -126,11 +126,13 @@ static int parse_msg(bitbuffer_t *bmsg, int row, message_t *msg)
     msg->header = bitrow_get_byte(bb, ipos);
     ipos += 8;
 
+    // Two-address requests (0x0c) use the same layout as replies (0x3c).
     msg->num_device_ids = msg->header == 0x14 ? 1 :
                           msg->header == 0x18 ? 2 :
                           msg->header == 0x1a ? 2 :
                           msg->header == 0x1c ? 2 :
                           msg->header == 0x10 ? 2 :
+                          msg->header == 0x0c ? 2 :
                           msg->header == 0x3c ? 2 :
                           msg->header == 0x8c ? 2 :
                           msg->header == 0x9c ? 2 :

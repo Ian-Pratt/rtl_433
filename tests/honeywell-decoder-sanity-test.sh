@@ -20,3 +20,10 @@ printf '%s\n' "$binding_out" | grep -q '"Command" : "2309"'
 printf '%s\n' "$binding_out" | grep -q '"Payload" : "007eff"'
 printf '%s\n' "$extended_out" | grep -q '"Command" : "3ef0"'
 printf '%s\n' "$extended_out" | grep -q '"Payload" : "000102030405060708090a0b0c0d0e0f10111213"'
+
+# Two-address RQ header (0x0c), reading the configuration of manifold channel 1.
+request='{320}555ff00599555952acb52ccad2accb4d4cd2acad2acab2ad2b2acab2accd2ad2b2acab534b556555'
+request_out=$($rtl_433 -R 0 -R 185 -F json -y "$request" 2>/dev/null)
+printf '%s\n' "$request_out" | grep -q '"ids" : "4802da 080001"'
+printf '%s\n' "$request_out" | grep -q '"Command" : "000a"'
+printf '%s\n' "$request_out" | grep -q '"Payload" : "00"'
